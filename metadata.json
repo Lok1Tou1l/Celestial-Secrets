@@ -1,0 +1,6 @@
+{
+  "name": "Celestial Secrets",
+  "description": "An atmospheric 3D constellation puzzle game in Three.js where players chart ancient patterns across a living night sky.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
