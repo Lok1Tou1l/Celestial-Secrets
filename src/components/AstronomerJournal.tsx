@@ -79,10 +79,10 @@ export function AstronomerJournal({
       {/* Soft edge dim so 3D starry sky remains clearly visible behind & around the book */}
       <div className="absolute inset-0 bg-[#040814]/35 pointer-events-auto" onClick={onCloseJournal} />
 
-      {/* Open Folio Book (~70% screen presence) */}
-      <div className="relative z-10 pointer-events-auto w-[min(1080px,92vw)] h-[min(670px,82vh)] flex flex-col">
+      {/* Open Folio Book (~70% desktop, crisp 2-page spread on landscape mobile) */}
+      <div className="relative z-10 pointer-events-auto w-[min(1080px,95vw)] h-[min(670px,88vh)] flex flex-col">
         {/* Top Bookmark Tabs along the Upper Rim */}
-        <div className="flex items-end gap-1.5 px-6 -mb-[1px] z-20 overflow-x-auto">
+        <div className="flex items-end gap-1.5 px-4 sm:px-6 -mb-[1px] z-20 overflow-x-auto">
           {PUZZLES.map((p, idx) => {
             const active = idx === activePuzzleIndex;
             const charted = solvedPuzzleIds.includes(p.id);
@@ -121,26 +121,26 @@ export function AstronomerJournal({
           <div className="pointer-events-none absolute bottom-1.5 right-1.5 w-5 h-5 border-b-2 border-r-2 border-[#c79a43]/70 rounded-br-md" />
 
           {/* Stacked Page-Edge Thickness */}
-          <div className="relative flex-1 min-h-0 grid grid-cols-1 md:grid-cols-2 rounded-md overflow-hidden border border-[#5a3e24] shadow-inner">
+          <div className="relative flex-1 min-h-0 grid grid-cols-1 sm:grid-cols-2 rounded-md overflow-hidden border border-[#5a3e24] shadow-inner">
             {/* LEFT PAGE: Astronomical Sketch */}
-            <section className="parchment-page-left parchment-scroll overflow-y-auto px-5 sm:px-7 py-5 flex flex-col justify-between border-b md:border-b-0 md:border-r border-[#8a6a44]/45">
+            <section className="parchment-page-left parchment-scroll overflow-y-auto px-4 sm:px-5 lg:px-7 py-3.5 sm:py-4 lg:py-5 flex flex-col justify-between border-b sm:border-b-0 sm:border-r border-[#8a6a44]/45">
               <div>
                 {/* Folio Header */}
-                <div className="flex items-baseline justify-between border-b border-[#5b432c]/35 pb-2">
-                  <span className="font-mono-tabular text-[11px] uppercase tracking-wider text-[#5b432c]">
+                <div className="flex items-baseline justify-between border-b border-[#5b432c]/35 pb-1.5 sm:pb-2">
+                  <span className="font-mono-tabular text-[10px] sm:text-[11px] uppercase tracking-wider text-[#5b432c]">
                     {puzzle.folioNumber} · {puzzle.hemisphere}
                   </span>
-                  <span className="font-script text-base text-[#6e553e]">
+                  <span className="font-script text-sm sm:text-base text-[#6e553e]">
                     {puzzle.difficulty}
                   </span>
                 </div>
 
                 {/* Constellation Title */}
-                <div className="mt-2.5 flex items-baseline justify-between gap-2">
-                  <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#26190f] leading-none">
+                <div className="mt-2 sm:mt-2.5 flex items-baseline justify-between gap-2">
+                  <h2 className="font-display text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-[#26190f] leading-none">
                     {puzzle.name}
                   </h2>
-                  <span className="font-display italic text-sm text-[#5b432c]">
+                  <span className="font-display italic text-xs sm:text-sm text-[#5b432c]">
                     {puzzle.latinName}
                   </span>
                 </div>
@@ -185,7 +185,7 @@ export function AstronomerJournal({
             </section>
 
             {/* RIGHT PAGE: Observation Notes & Star Catalog */}
-            <section className="parchment-page-right parchment-scroll overflow-y-auto px-5 sm:px-7 py-5 flex flex-col justify-between relative">
+            <section className="parchment-page-right parchment-scroll overflow-y-auto px-4 sm:px-5 lg:px-7 py-3.5 sm:py-4 lg:py-5 flex flex-col justify-between relative">
               <div>
                 {/* Header + Discovery Wax Stamp */}
                 <div className="flex items-start justify-between gap-3 border-b border-[#5b432c]/35 pb-2">
@@ -326,7 +326,7 @@ export function AstronomerJournal({
 
             {/* Center Spine Gutter Shadow */}
             <div
-              className="hidden md:block pointer-events-none absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-10"
+              className="hidden sm:block pointer-events-none absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-10"
               style={{
                 background:
                   'linear-gradient(90deg, rgba(35,20,8,0) 0%, rgba(35,20,8,0.28) 50%, rgba(35,20,8,0) 100%)',
@@ -335,10 +335,10 @@ export function AstronomerJournal({
 
             {/* CSS 3D Page-Turning Overlay */}
             {flipDirection === 'next' && (
-              <div className="hidden md:block pointer-events-none absolute top-0 bottom-0 left-1/2 w-1/2 parchment-page-right border-l border-[#5b432c]/40 shadow-2xl page-turn-sheet animate-flip-next" />
+              <div className="hidden sm:block pointer-events-none absolute top-0 bottom-0 left-1/2 w-1/2 parchment-page-right border-l border-[#5b432c]/40 shadow-2xl page-turn-sheet animate-flip-next" />
             )}
             {flipDirection === 'prev' && (
-              <div className="hidden md:block pointer-events-none absolute top-0 bottom-0 left-0 w-1/2 parchment-page-left border-r border-[#5b432c]/40 shadow-2xl page-turn-sheet animate-flip-prev" />
+              <div className="hidden sm:block pointer-events-none absolute top-0 bottom-0 left-0 w-1/2 parchment-page-left border-r border-[#5b432c]/40 shadow-2xl page-turn-sheet animate-flip-prev" />
             )}
           </div>
         </div>

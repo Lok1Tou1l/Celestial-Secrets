@@ -3,6 +3,7 @@ import * as THREE from 'three';
 export interface StarInteractionCallbacks {
   getHitMeshes: () => THREE.Mesh[];
   isPointerLocked: () => boolean;
+  isMobileMode: () => boolean;
   requestPointerLock: () => void;
   onAimChange: (starId: string | null) => void;
   onFireBlazer: (hitStarId: string | null, hitPoint: THREE.Vector3) => void;
@@ -24,6 +25,7 @@ export class StarInteraction {
 
   private enabled = false;
   private currentAimedId: string | null = null;
+  private trackedPointerId: number | null = null;
   private downX = 0;
   private downY = 0;
   private downButton = -1;
@@ -31,6 +33,7 @@ export class StarInteraction {
 
   private pointerBeamHeld = false;
   private keyBeamHeld = false;
+  private touchBeamHeld = false;
   private beamLatched = false;
   private lastReportedBeam = false;
 
@@ -63,13 +66,16 @@ export class StarInteraction {
     this.domElement.addEventListener('pointermove', this.onPointerMoveBound);
     this.domElement.addEventListener('pointerdown', this.onPointerDownBound);
     window.addEventListener('pointerup', this.onPointerUpBound);
+    window.addEventListener('pointercancel', this.onPointerUpBound);
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('keyup', this.onKeyUpBound);
     window.addEventListener('blur', this.onBlurBound);
   }
 
   private emitBeamIfChanged(): void {
-    const active = this.enabled && (this.pointerBeamHeld || this.keyBeamHeld || this.beamLatched);
+    const active =
+      this.enabled &&
+      (this.pointerBeamHeld || this.keyBeamHeld || this.touchBeamHeld || this.beamLatched);
     if (active !== this.lastReportedBeam) {
       this.lastReportedBeam = active;
       this.callbacks.onBeamStateChange?.(active);
@@ -81,11 +87,19 @@ export class StarInteraction {
     if (!enabled) {
       this.pointerBeamHeld = false;
       this.keyBeamHeld = false;
+      this.touchBeamHeld = false;
+      this.pointerDownActive = false;
+      this.trackedPointerId = null;
       if (this.currentAimedId !== null) {
         this.currentAimedId = null;
         this.callbacks.onAimChange(null);
       }
     }
+    this.emitBeamIfChanged();
+  }
+
+  public setTouchBeamHeld(held: boolean): void {
+    this.touchBeamHeld = held;
     this.emitBeamIfChanged();
   }
 
@@ -100,6 +114,12 @@ export class StarInteraction {
 
   public isBeamActive(): boolean {
     return this.lastReportedBeam;
+  }
+
+  public fireAtCrosshair(): void {
+    if (!this.enabled) return;
+    const { starId, point } = this.raycastAt(_centerNdc);
+    this.callbacks.onFireBlazer(starId, point);
   }
 
   private raycastAt(ndc: THREE.Vector2): { starId: string | null; point: THREE.Vector3 } {
@@ -137,11 +157,17 @@ export class StarInteraction {
   }
 
   /**
-   * Called each frame when pointer-locked or projector beam is active so crosshair aim stays responsive.
+   * Called each frame when pointer-locked, mobile crosshair mode, or beam is active.
    */
   public updateCrosshairAim(): void {
     if (!this.enabled) return;
-    if (!this.callbacks.isPointerLocked() && !this.lastReportedBeam) return;
+    if (
+      !this.callbacks.isPointerLocked() &&
+      !this.callbacks.isMobileMode() &&
+      !this.lastReportedBeam
+    ) {
+      return;
+    }
 
     const { starId } = this.raycastAt(_centerNdc);
     if (starId !== this.currentAimedId) {
@@ -151,7 +177,9 @@ export class StarInteraction {
   }
 
   private onPointerMove(e: PointerEvent): void {
-    if (!this.enabled || this.callbacks.isPointerLocked()) return;
+    if (!this.enabled || this.callbacks.isPointerLocked() || this.callbacks.isMobileMode()) {
+      return;
+    }
     this.updateCursorNdc(e);
     const { starId } = this.raycastAt(_cursorNdc);
     if (starId !== this.currentAimedId) {
@@ -178,17 +206,28 @@ export class StarInteraction {
       return;
     }
 
-    // Unlocked fallback mode: distinguish drag-look vs click-to-link/lock
-    this.downX = e.clientX;
-    this.downY = e.clientY;
-    this.downButton = e.button;
-    this.pointerDownActive = true;
+    if (this.trackedPointerId === null) {
+      this.trackedPointerId = e.pointerId;
+      this.downX = e.clientX;
+      this.downY = e.clientY;
+      this.downButton = e.button;
+      this.pointerDownActive = true;
+    } else {
+      // Second finger (e.g. pinch zoom): cancel tap tracking
+      this.pointerDownActive = false;
+    }
   }
 
   private onPointerUp(e: PointerEvent): void {
     if (this.pointerBeamHeld && e.button === 0) {
       this.pointerBeamHeld = false;
       this.emitBeamIfChanged();
+    }
+
+    if (e.pointerId === this.trackedPointerId) {
+      this.trackedPointerId = null;
+    } else if (!this.callbacks.isPointerLocked()) {
+      return;
     }
 
     if (!this.enabled || !this.pointerDownActive || this.callbacks.isPointerLocked()) {
@@ -198,17 +237,20 @@ export class StarInteraction {
     this.pointerDownActive = false;
 
     const dragDist = Math.hypot(e.clientX - this.downX, e.clientY - this.downY);
-    if (dragDist > 6) return;
+    const tapThreshold = e.pointerType === 'touch' ? 12 : 6;
+    if (dragDist > tapThreshold) return;
 
     if (this.downButton === 2) {
       this.callbacks.onSecondaryCancel();
       return;
     }
 
-    if (this.downButton === 0) {
+    if (this.downButton === 0 || e.pointerType === 'touch') {
       this.updateCursorNdc(e);
       const { starId, point } = this.raycastAt(_cursorNdc);
-      this.callbacks.requestPointerLock();
+      if (!this.callbacks.isMobileMode()) {
+        this.callbacks.requestPointerLock();
+      }
       if (starId) {
         this.callbacks.onFireBlazer(starId, point);
       }
@@ -252,6 +294,9 @@ export class StarInteraction {
   private onBlur(): void {
     this.pointerBeamHeld = false;
     this.keyBeamHeld = false;
+    this.touchBeamHeld = false;
+    this.pointerDownActive = false;
+    this.trackedPointerId = null;
     this.emitBeamIfChanged();
   }
 
@@ -259,6 +304,7 @@ export class StarInteraction {
     this.domElement.removeEventListener('pointermove', this.onPointerMoveBound);
     this.domElement.removeEventListener('pointerdown', this.onPointerDownBound);
     window.removeEventListener('pointerup', this.onPointerUpBound);
+    window.removeEventListener('pointercancel', this.onPointerUpBound);
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
     window.removeEventListener('blur', this.onBlurBound);

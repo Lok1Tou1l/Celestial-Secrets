@@ -25,11 +25,15 @@ export class CameraController {
 
   private velocity = new THREE.Vector3();
   private heldKeys = new Set<string>();
+  private virtualMoveX = 0;
+  private virtualMoveY = 0;
   private titleOrbitMode = true;
   private isFocusing = false;
 
   private isPointerLocked = false;
-  private isDragLooking = false;
+  private lookPointerId: number | null = null;
+  private activeTouchPoints = new Map<number, { x: number; y: number }>();
+  private lastPinchDist: number | null = null;
   private lastDragX = 0;
   private lastDragY = 0;
   private moveSpeedRatio = 0;
@@ -37,9 +41,10 @@ export class CameraController {
   private onKeyDownBound: (e: KeyboardEvent) => void;
   private onKeyUpBound: (e: KeyboardEvent) => void;
   private onBlurBound: () => void;
-  private onMouseMoveBound: (e: MouseEvent) => void;
-  private onPointerDownBound: (e: PointerEvent) => void;
-  private onPointerUpBound: (e: PointerEvent) => void;
+  private onDocPointerMoveBound: (e: PointerEvent) => void;
+  private onCanvasPointerDownBound: (e: PointerEvent) => void;
+  private onCanvasPointerMoveBound: (e: PointerEvent) => void;
+  private onWindowPointerUpBound: (e: PointerEvent) => void;
   private onWheelBound: (e: WheelEvent) => void;
   private onPointerLockChangeBound: () => void;
   private onContextMenuBound: (e: MouseEvent) => void;
@@ -55,6 +60,7 @@ export class CameraController {
   ) {
     this.camera = camera;
     this.domElement = domElement;
+    this.domElement.style.touchAction = 'none';
     this.onLookDelta = callbacks?.onLookDelta;
     this.onPointerLockChange = callbacks?.onPointerLockChange;
 
@@ -63,10 +69,11 @@ export class CameraController {
 
     this.onKeyDownBound = this.handleKeyDown.bind(this);
     this.onKeyUpBound = this.handleKeyUp.bind(this);
-    this.onBlurBound = () => this.heldKeys.clear();
-    this.onMouseMoveBound = this.handleMouseMove.bind(this);
-    this.onPointerDownBound = this.handlePointerDown.bind(this);
-    this.onPointerUpBound = this.handlePointerUp.bind(this);
+    this.onBlurBound = this.handleBlur.bind(this);
+    this.onDocPointerMoveBound = this.handleLockedPointerMove.bind(this);
+    this.onCanvasPointerDownBound = this.handlePointerDown.bind(this);
+    this.onCanvasPointerMoveBound = this.handleUnlockedPointerMove.bind(this);
+    this.onWindowPointerUpBound = this.handlePointerUp.bind(this);
     this.onWheelBound = this.handleWheel.bind(this);
     this.onPointerLockChangeBound = this.handlePointerLockChange.bind(this);
     this.onContextMenuBound = (e: MouseEvent) => e.preventDefault();
@@ -74,12 +81,19 @@ export class CameraController {
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('keyup', this.onKeyUpBound);
     window.addEventListener('blur', this.onBlurBound);
-    document.addEventListener('mousemove', this.onMouseMoveBound);
+    document.addEventListener('pointermove', this.onDocPointerMoveBound);
     document.addEventListener('pointerlockchange', this.onPointerLockChangeBound);
-    this.domElement.addEventListener('pointerdown', this.onPointerDownBound);
-    window.addEventListener('pointerup', this.onPointerUpBound);
+    this.domElement.addEventListener('pointerdown', this.onCanvasPointerDownBound);
+    this.domElement.addEventListener('pointermove', this.onCanvasPointerMoveBound);
+    window.addEventListener('pointerup', this.onWindowPointerUpBound);
+    window.addEventListener('pointercancel', this.onWindowPointerUpBound);
     this.domElement.addEventListener('wheel', this.onWheelBound, { passive: true });
     this.domElement.addEventListener('contextmenu', this.onContextMenuBound);
+  }
+
+  public setVirtualMove(x: number, y: number): void {
+    this.virtualMoveX = THREE.MathUtils.clamp(x, -1, 1);
+    this.virtualMoveY = THREE.MathUtils.clamp(y, -1, 1);
   }
 
   public requestPointerLock(): void {
@@ -118,6 +132,11 @@ export class CameraController {
     if (enabled) {
       this.exitPointerLock();
       this.heldKeys.clear();
+      this.virtualMoveX = 0;
+      this.virtualMoveY = 0;
+      this.lookPointerId = null;
+      this.activeTouchPoints.clear();
+      this.lastPinchDist = null;
     }
   }
 
@@ -129,7 +148,6 @@ export class CameraController {
       this.camera.position.copy(_desiredPos);
     }
 
-    // Compute yaw & pitch looking from desiredPos to puzzle.sectorCenter
     const dx = _lookTarget.x - _desiredPos.x;
     const dy = _lookTarget.y - _desiredPos.y;
     const dz = _lookTarget.z - _desiredPos.z;
@@ -148,10 +166,19 @@ export class CameraController {
     }
   }
 
+  private handleBlur(): void {
+    this.heldKeys.clear();
+    this.virtualMoveX = 0;
+    this.virtualMoveY = 0;
+    this.lookPointerId = null;
+    this.activeTouchPoints.clear();
+    this.lastPinchDist = null;
+  }
+
   private handlePointerLockChange(): void {
     this.isPointerLocked = document.pointerLockElement === this.domElement;
     if (!this.isPointerLocked) {
-      this.isDragLooking = false;
+      this.lookPointerId = null;
     }
     this.onPointerLockChange?.(this.isPointerLocked);
   }
@@ -166,40 +193,78 @@ export class CameraController {
   }
 
   private handlePointerDown(e: PointerEvent): void {
-    if (this.titleOrbitMode) return;
-    if (!this.isPointerLocked && (e.button === 0 || e.button === 2)) {
-      this.isDragLooking = true;
+    if (this.titleOrbitMode || this.isPointerLocked) return;
+
+    if (e.pointerType === 'touch') {
+      this.activeTouchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.activeTouchPoints.size === 2) {
+        const pts = Array.from(this.activeTouchPoints.values());
+        this.lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        this.lookPointerId = null;
+        return;
+      }
+    }
+
+    if (
+      this.lookPointerId === null &&
+      (e.pointerType === 'touch' || e.button === 0 || e.button === 2)
+    ) {
+      this.lookPointerId = e.pointerId;
       this.lastDragX = e.clientX;
       this.lastDragY = e.clientY;
     }
   }
 
-  private handlePointerUp(): void {
-    this.isDragLooking = false;
+  private handlePointerUp(e: PointerEvent): void {
+    if (e.pointerType === 'touch') {
+      this.activeTouchPoints.delete(e.pointerId);
+      if (this.activeTouchPoints.size < 2) {
+        this.lastPinchDist = null;
+      }
+    }
+    if (this.lookPointerId === e.pointerId) {
+      this.lookPointerId = null;
+    }
   }
 
-  private handleMouseMove(e: MouseEvent): void {
-    if (this.titleOrbitMode) return;
-
-    let dx = 0;
-    let dy = 0;
-
-    if (this.isPointerLocked) {
-      dx = e.movementX || 0;
-      dy = e.movementY || 0;
-    } else if (this.isDragLooking) {
-      dx = e.clientX - this.lastDragX;
-      dy = e.clientY - this.lastDragY;
-      this.lastDragX = e.clientX;
-      this.lastDragY = e.clientY;
-    } else {
-      return;
-    }
-
+  private handleLockedPointerMove(e: PointerEvent): void {
+    if (this.titleOrbitMode || !this.isPointerLocked) return;
+    const dx = e.movementX || 0;
+    const dy = e.movementY || 0;
     if (dx === 0 && dy === 0) return;
 
     this.isFocusing = false;
-    const sensitivity = this.isPointerLocked ? 0.0021 : 0.0032;
+    const sensitivity = 0.0021;
+    this.yaw -= dx * sensitivity;
+    this.pitch = THREE.MathUtils.clamp(this.pitch - dy * sensitivity, -0.62, 1.35);
+    this.onLookDelta?.(dx, dy);
+  }
+
+  private handleUnlockedPointerMove(e: PointerEvent): void {
+    if (this.titleOrbitMode || this.isPointerLocked) return;
+
+    if (e.pointerType === 'touch' && this.activeTouchPoints.has(e.pointerId)) {
+      this.activeTouchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.activeTouchPoints.size === 2 && this.lastPinchDist !== null) {
+        const pts = Array.from(this.activeTouchPoints.values());
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        const delta = this.lastPinchDist - dist;
+        this.lastPinchDist = dist;
+        this.targetFov = THREE.MathUtils.clamp(this.targetFov + delta * 0.08, 34, 66);
+        return;
+      }
+    }
+
+    if (this.lookPointerId !== e.pointerId) return;
+
+    const dx = e.clientX - this.lastDragX;
+    const dy = e.clientY - this.lastDragY;
+    this.lastDragX = e.clientX;
+    this.lastDragY = e.clientY;
+    if (dx === 0 && dy === 0) return;
+
+    this.isFocusing = false;
+    const sensitivity = e.pointerType === 'touch' ? 0.0042 : 0.0032;
     this.yaw -= dx * sensitivity;
     this.pitch = THREE.MathUtils.clamp(this.pitch - dy * sensitivity, -0.62, 1.35);
     this.onLookDelta?.(dx, dy);
@@ -218,14 +283,12 @@ export class CameraController {
   }
 
   public update(delta: number, elapsed: number): void {
-    // Smooth zoom FOV
     if (Math.abs(this.camera.fov - this.targetFov) > 0.02) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.targetFov, 10, delta);
       this.camera.updateProjectionMatrix();
     }
 
     if (this.titleOrbitMode) {
-      // Gentle cinematic flyover on title screen
       const angle = elapsed * 0.09;
       this.camera.position.set(
         Math.sin(angle) * 6.5,
@@ -238,7 +301,6 @@ export class CameraController {
       return;
     }
 
-    // Smoothly turn & step toward active constellation vantage point if focusing
     if (this.isFocusing) {
       let yawDiff = this.targetYaw - this.yaw;
       while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
@@ -265,14 +327,17 @@ export class CameraController {
 
     this.applyRotation();
 
-    // First-person WASD movement along observatory terrace
-    const moveF =
+    const keyF =
       (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp') ? 1 : 0) -
       (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown') ? 1 : 0);
-    const moveR =
+    const keyR =
       (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight') ? 1 : 0) -
       (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft') ? 1 : 0);
-    if (moveF !== 0 || moveR !== 0) {
+
+    const moveF = THREE.MathUtils.clamp(keyF + this.virtualMoveY, -1, 1);
+    const moveR = THREE.MathUtils.clamp(keyR + this.virtualMoveX, -1, 1);
+
+    if (Math.abs(moveF) > 0.01 || Math.abs(moveR) > 0.01) {
       this.isFocusing = false;
     }
 
@@ -282,8 +347,9 @@ export class CameraController {
     _moveDir.set(0, 0, 0);
     _moveDir.addScaledVector(_forward, moveF);
     _moveDir.addScaledVector(_right, moveR);
-    if (_moveDir.lengthSq() > 0) {
-      _moveDir.normalize();
+    const moveMag = Math.min(1, _moveDir.length());
+    if (moveMag > 0.001) {
+      _moveDir.normalize().multiplyScalar(moveMag);
     }
 
     const sprint = this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight');
@@ -297,7 +363,6 @@ export class CameraController {
     this.camera.position.x += this.velocity.x * delta;
     this.camera.position.z += this.velocity.z * delta;
 
-    // Collide smoothly with central astrolabe plinth & outer terrace parapet
     const distFromCenter = Math.hypot(this.camera.position.x, this.camera.position.z);
     if (distFromCenter < PLINTH_MIN_RADIUS && distFromCenter > 0.0001) {
       const push = PLINTH_MIN_RADIUS / distFromCenter;
@@ -312,7 +377,6 @@ export class CameraController {
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
     this.moveSpeedRatio = THREE.MathUtils.clamp(horizSpeed / 4.5, 0, 1.3);
 
-    // Subtle FPS walk head-bob
     const bobOffset = Math.sin(elapsed * 7.5) * 0.032 * Math.min(1, this.moveSpeedRatio);
     this.camera.position.y = EYE_Y + bobOffset;
   }
@@ -322,10 +386,12 @@ export class CameraController {
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
     window.removeEventListener('blur', this.onBlurBound);
-    document.removeEventListener('mousemove', this.onMouseMoveBound);
+    document.removeEventListener('pointermove', this.onDocPointerMoveBound);
     document.removeEventListener('pointerlockchange', this.onPointerLockChangeBound);
-    this.domElement.removeEventListener('pointerdown', this.onPointerDownBound);
-    window.removeEventListener('pointerup', this.onPointerUpBound);
+    this.domElement.removeEventListener('pointerdown', this.onCanvasPointerDownBound);
+    this.domElement.removeEventListener('pointermove', this.onCanvasPointerMoveBound);
+    window.removeEventListener('pointerup', this.onWindowPointerUpBound);
+    window.removeEventListener('pointercancel', this.onWindowPointerUpBound);
     this.domElement.removeEventListener('wheel', this.onWheelBound);
     this.domElement.removeEventListener('contextmenu', this.onContextMenuBound);
   }

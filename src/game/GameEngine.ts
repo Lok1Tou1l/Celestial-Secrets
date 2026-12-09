@@ -3,6 +3,7 @@ import { AudioManager } from './AudioManager';
 import { CameraController } from './CameraController';
 import { ConnectionRenderer } from './ConnectionRenderer';
 import { ConstellationManager } from './ConstellationManager';
+import { detectMobileEnvironment } from './deviceDetection';
 import { LightBlazer } from './LightBlazer';
 import { EdgePair, PUZZLES, PuzzleDefinition } from './puzzles';
 import { PuzzleValidator } from './PuzzleValidator';
@@ -32,6 +33,7 @@ export interface GameSnapshot {
   beamActive: boolean;
   beamLatched: boolean;
   pointerLocked: boolean;
+  isMobile: boolean;
   shotCounter: number;
   solvedPuzzleIds: string[];
   unlockedIndex: number;
@@ -69,6 +71,7 @@ export class GameEngine {
   private beamActive = false;
   private hintedStarIds = new Set<string>();
   private pointerLocked = false;
+  private isMobile = detectMobileEnvironment().isMobile;
   private shotCounter = 0;
   private feedback: FeedbackBanner | null = null;
   private feedbackCounter = 0;
@@ -122,7 +125,12 @@ export class GameEngine {
       {
         getHitMeshes: () => this.constellationManager.getHitMeshes(),
         isPointerLocked: () => this.cameraController.getPointerLocked(),
-        requestPointerLock: () => this.cameraController.requestPointerLock(),
+        isMobileMode: () => this.isMobile,
+        requestPointerLock: () => {
+          if (!this.isMobile) {
+            this.cameraController.requestPointerLock();
+          }
+        },
         onAimChange: (starId) => this.handleAimChange(starId),
         onFireBlazer: (hitStarId, hitPoint) => this.handleFireBlazer(hitStarId, hitPoint),
         onSecondaryCancel: () => this.handleSecondaryCancel(),
@@ -193,7 +201,7 @@ export class GameEngine {
       this.cameraController.exitPointerLock();
     } else if (this.phase === 'playing') {
       this.interaction.setEnabled(true);
-      if (lockPointerOnClose) {
+      if (lockPointerOnClose && !this.isMobile) {
         this.cameraController.requestPointerLock();
       }
     }
@@ -213,9 +221,30 @@ export class GameEngine {
   }
 
   public lockAim(): void {
-    if (this.phase === 'playing' && !this.journalOpen) {
+    if (this.phase === 'playing' && !this.journalOpen && !this.isMobile) {
       this.cameraController.requestPointerLock();
     }
+  }
+
+  public setMobileMode(mobile: boolean): void {
+    if (this.isMobile === mobile) return;
+    this.isMobile = mobile;
+    if (mobile) {
+      this.cameraController.exitPointerLock();
+    }
+    this.emitState();
+  }
+
+  public setVirtualMove(x: number, y: number): void {
+    this.cameraController.setVirtualMove(x, y);
+  }
+
+  public setTouchBeamHeld(held: boolean): void {
+    this.interaction.setTouchBeamHeld(held);
+  }
+
+  public fireAtCrosshair(): void {
+    this.interaction.fireAtCrosshair();
   }
 
   public toggleBeam(): void {
@@ -231,7 +260,7 @@ export class GameEngine {
       this.cameraController.exitPointerLock();
     } else {
       this.interaction.setEnabled(!this.journalOpen);
-      if (!this.journalOpen) {
+      if (!this.journalOpen && !this.isMobile) {
         this.cameraController.requestPointerLock();
       }
     }
@@ -542,6 +571,7 @@ export class GameEngine {
       beamActive: this.beamActive,
       beamLatched: this.interaction.isBeamLatched(),
       pointerLocked: this.pointerLocked,
+      isMobile: this.isMobile,
       shotCounter: this.shotCounter,
       solvedPuzzleIds: Array.from(this.solvedPuzzleIds),
       unlockedIndex: this.unlockedIndex,

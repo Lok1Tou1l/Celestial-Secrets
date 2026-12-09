@@ -1,8 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHUD } from './components/GameHUD';
+import { RotatePhoneOverlay } from './components/RotatePhoneOverlay';
 import { TitleScreen } from './components/TitleScreen';
+import {
+  DeviceEnvironment,
+  detectMobileEnvironment,
+  enterMobileFullscreenLandscape,
+} from './game/deviceDetection';
 import { GameEngine, GameSnapshot } from './game/GameEngine';
 import { PUZZLES } from './game/puzzles';
+
+const INITIAL_ENV = detectMobileEnvironment();
 
 const INITIAL_SNAPSHOT: GameSnapshot = {
   phase: 'title',
@@ -18,6 +26,7 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   beamActive: false,
   beamLatched: false,
   pointerLocked: false,
+  isMobile: INITIAL_ENV.isMobile,
   shotCounter: 0,
   solvedPuzzleIds: [],
   unlockedIndex: 0,
@@ -33,6 +42,7 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const [gameState, setGameState] = useState<GameSnapshot>(INITIAL_SNAPSHOT);
+  const [deviceEnv, setDeviceEnv] = useState<DeviceEnvironment>(INITIAL_ENV);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -49,7 +59,47 @@ export default function App() {
     };
   }, []);
 
-  // Keyboard shortcuts during gameplay
+  // Live autodetection of mobile/touch device, portrait/landscape orientation, and fullscreen state
+  useEffect(() => {
+    const syncEnvironment = () => {
+      const next = detectMobileEnvironment();
+      setDeviceEnv(next);
+      engineRef.current?.setMobileMode(next.isMobile);
+    };
+
+    syncEnvironment();
+    window.addEventListener('resize', syncEnvironment);
+    window.addEventListener('orientationchange', syncEnvironment);
+    document.addEventListener('fullscreenchange', syncEnvironment);
+    document.addEventListener('webkitfullscreenchange', syncEnvironment);
+
+    return () => {
+      window.removeEventListener('resize', syncEnvironment);
+      window.removeEventListener('orientationchange', syncEnvironment);
+      document.removeEventListener('fullscreenchange', syncEnvironment);
+      document.removeEventListener('webkitfullscreenchange', syncEnvironment);
+    };
+  }, []);
+
+  const handleEnterMobileFullscreen = useCallback(() => {
+    enterMobileFullscreenLandscape().finally(() => {
+      const next = detectMobileEnvironment();
+      setDeviceEnv(next);
+      engineRef.current?.setMobileMode(next.isMobile);
+    });
+  }, []);
+
+  const handleStartGame = useCallback(
+    (puzzleIdx?: number) => {
+      if (deviceEnv.isPhone || deviceEnv.isMobile) {
+        void handleEnterMobileFullscreen();
+      }
+      engineRef.current?.startGame(puzzleIdx);
+    },
+    [deviceEnv.isMobile, deviceEnv.isPhone, handleEnterMobileFullscreen]
+  );
+
+  // Keyboard shortcuts during desktop gameplay
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const engine = engineRef.current;
@@ -79,12 +129,24 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [gameState.phase, gameState.journalOpen]);
 
+  const handleVirtualMove = useCallback((x: number, y: number) => {
+    engineRef.current?.setVirtualMove(x, y);
+  }, []);
+
+  const handleBeamHold = useCallback((held: boolean) => {
+    engineRef.current?.setTouchBeamHeld(held);
+  }, []);
+
+  const handleFireCrosshair = useCallback(() => {
+    engineRef.current?.fireAtCrosshair();
+  }, []);
+
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-[#050a18]">
+    <main className="relative w-screen h-screen overflow-hidden bg-[#050a18] touch-none">
       {/* Isolated Three.js WebGL Mount Container */}
       <div
         ref={mountRef}
-        className="absolute inset-0 w-full h-full"
+        className="absolute inset-0 w-full h-full touch-none"
         aria-label="3D Celestial Sky Viewport"
       />
 
@@ -106,7 +168,8 @@ export default function App() {
           unlockedIndex={gameState.unlockedIndex}
           solvedPuzzleIds={gameState.solvedPuzzleIds}
           muted={gameState.muted}
-          onStart={(idx) => engineRef.current?.startGame(idx)}
+          isMobile={deviceEnv.isMobile}
+          onStart={handleStartGame}
           onToggleMute={() => engineRef.current?.toggleMute()}
         />
       )}
@@ -115,20 +178,38 @@ export default function App() {
       {gameState.phase !== 'title' && (
         <GameHUD
           state={gameState}
+          deviceEnv={deviceEnv}
           onUndo={() => engineRef.current?.undo()}
           onReset={() => engineRef.current?.resetAttempt()}
           onHint={() => engineRef.current?.requestHint()}
           onRecenter={() => engineRef.current?.recenterView()}
           onSelectPuzzle={(idx) => engineRef.current?.loadPuzzle(idx, false)}
           onNextPuzzle={() => engineRef.current?.nextPuzzle()}
-          onToggleJournal={(open) => engineRef.current?.setJournalOpen(open, false)}
+          onToggleJournal={(open) => {
+            if (!open && deviceEnv.isPhone && deviceEnv.supportsFullscreen && !deviceEnv.isFullscreen) {
+              void handleEnterMobileFullscreen();
+            }
+            engineRef.current?.setJournalOpen(open, false);
+          }}
           onHoverJournalStar={(starId) => engineRef.current?.setJournalHoveredStar(starId)}
           onPageTurnSound={() => engineRef.current?.playPageTurnSound()}
           onToggleBeam={() => engineRef.current?.toggleBeam()}
+          onMove={handleVirtualMove}
+          onBeamHold={handleBeamHold}
+          onFireCrosshair={handleFireCrosshair}
+          onRequestFullscreen={handleEnterMobileFullscreen}
           onToggleMute={() => engineRef.current?.toggleMute()}
           onPause={() => engineRef.current?.setPaused(true)}
           onResume={() => engineRef.current?.setPaused(false)}
           onReturnToTitle={() => engineRef.current?.returnToTitle()}
+        />
+      )}
+
+      {/* Phone Portrait-to-Landscape & Fullscreen Guard */}
+      {deviceEnv.isPhone && deviceEnv.isPortrait && (
+        <RotatePhoneOverlay
+          supportsFullscreen={deviceEnv.supportsFullscreen}
+          onRotateAndFullscreen={handleEnterMobileFullscreen}
         />
       )}
     </main>
